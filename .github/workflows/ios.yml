@@ -45,7 +45,7 @@ jobs:
           cd .nsh/out
           mkdir -p Payload
           mv *.app Payload/
-          zip -q -r -X ../Redline.ipa Payload
+          zip -q -r -X Redline.ipa Payload
           echo "::notice::unsigned .ipa: .nsh/out/Redline.ipa"
 
       - name: Package iOS (signed .ipa with secrets)
