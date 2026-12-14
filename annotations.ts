@@ -1,14 +1,7 @@
-// annotations.ts — 从文档 JSON 里走查 comment mark，派生批注列表（单一事实来源）
+// annotations.ts — 批注派生与交互（类 Tiptap 体验）
+// 核心：批注有独特视觉（左边框+底色）、气泡菜单、侧边 gutter、线程面板
 import type { RichEditorSession } from "nsh/base";
-
-export type Annotation = {
-  id: string;
-  text: string;
-  author: string;
-  resolved: boolean;
-  from: number;
-  to: number;
-};
+import type { Annotation } from "./editor";
 
 interface PMNode {
   type: string;
@@ -17,7 +10,7 @@ interface PMNode {
   content?: PMNode[];
 }
 
-// 走查文档，收集所有 comment mark 的区间与 attrs
+// 走查文档，收集所有 comment mark → 批注列表
 export function deriveAnnotations(editor: RichEditorSession): Annotation[] {
   const doc = editor.doc as unknown as { content?: PMNode[] } | null;
   const out: Annotation[] = [];
@@ -31,7 +24,7 @@ export function deriveAnnotations(editor: RichEditorSession): Annotation[] {
           const attrs = m.attrs ?? {};
           out.push({
             id: String(attrs.id ?? out.length),
-            text: text,
+            text,
             author: String(attrs.author ?? "我"),
             resolved: Boolean(attrs.resolved),
             from: pos,
@@ -48,8 +41,7 @@ export function deriveAnnotations(editor: RichEditorSession): Annotation[] {
   return out;
 }
 
-// 解决/重开批注：用 addMark 步骤给区间内已有 comment mark 改 resolved attrs
-// （addMark 对已带该 mark 的节点是更新 attrs，不是重复叠加）
+// 解决/重开批注
 export function setAnnotationResolved(
   editor: RichEditorSession,
   from: number,
@@ -59,4 +51,31 @@ export function setAnnotationResolved(
   editor.dispatch({
     steps: [{ stepType: "addMark", from, to, mark: { type: "comment", attrs: { resolved } } }],
   });
+}
+
+// 删除批注（给区间去掉 comment mark）
+export function removeAnnotation(
+  editor: RichEditorSession,
+  from: number,
+  to: number,
+) {
+  editor.dispatch({
+    steps: [{ stepType: "removeMark", from, to, mark: { type: "comment" } }],
+  });
+}
+
+// 给选区添加批注
+export function addCommentToSelection(
+  editor: RichEditorSession,
+  from: number,
+  to: number,
+  author: string = "我",
+): string {
+  const id = `c${Date.now()}`;
+  editor.dispatch({
+    steps: [
+      { stepType: "addMark", from, to, mark: { type: "comment", attrs: { id, author } } },
+    ],
+  });
+  return id;
 }

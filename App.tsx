@@ -1,25 +1,44 @@
-// App.tsx — Redline spike 入口
-// 验证目标：RichEditor(StarterKit+TableKit+markdown) / 批注(comment mark+派生面板) /
-// 修订(dispatchTransaction 拦截删除) / 版本快照 / Markdown 导出 / iOS 键盘工具条
-import { computed, effect, mount, signal, Text, View } from "nsh";
+// App.tsx — Redline 批注增强版
+// 类 Tiptap 体验：气泡菜单（内联格式化）+ 侧边 gutter（批注标记）+ 线程面板（点高亮开线程）
+// + 独特视觉（批注左边框+底色 ≠ 选区高亮）+ 活跃批注重高亮
+import { computed, mount, signal, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
-import { Button, RichEditor, Sheet, TextView, command, insertTable } from "nsh/base";
+import {
+  Button,
+  RichEditor,
+  Sheet,
+  TextView,
+  command,
+  insertTable,
+  toggleMark,
+} from "nsh/base";
 import { InputAccessoryView } from "nsh/mobile";
 import { editor } from "./editor";
-import { deriveAnnotations, setAnnotationResolved } from "./annotations";
+import {
+  addCommentToSelection,
+  deriveAnnotations,
+  removeAnnotation,
+  setAnnotationResolved,
+} from "./annotations";
 import { getRevisions } from "./editor";
 
 const revision = signal(editor.revision);
 editor.on("revision", ({ revision: r }) => revision.set(r));
 
-// 临时调试行（定位完删除）
-const debugInfo = signal("");
-
-// 批注列表从文档派生（单一事实来源），随 revision 刷新
+// 批注列表（从文档派生，单一事实来源）
 const annotations = computed(() => deriveAnnotations(editor));
 const unresolvedCount = computed(() => annotations().filter((a) => !a.resolved).length);
 
-// 版本快照（JSON 在快照时刻存入，spike 存内存；正式版入库）
+// 活跃批注（线程打开时高亮）
+const activeAnnotationId = signal<string | null>(null);
+const activeAnnotation = computed(() =>
+  annotations().find((a) => a.id === activeAnnotationId()) ?? null,
+);
+
+// 面板开关
+const sheet = signal<"" | "annotations" | "revisions" | "versions" | "export" | "thread">("");
+
+// 版本快照
 type Version = { id: number; at: number; label: string; json: ReturnType<typeof editor.getJSON> };
 const versions = signal<Version[]>([]);
 let versionSeq = 0;
@@ -35,72 +54,78 @@ function snapshot() {
   ]);
 }
 
-// 面板开关（移动端 Sheet）
-const sheet = signal<"" | "annotations" | "revisions" | "versions" | "export">("");
+// ---- 批注交互 ----
 
-// 批注创建：给当前选区打 comment mark（作者默认「我」）
-// 坑：点按钮时编辑器已失焦，editor.state.selection 可能为 undefined → 必须在
-// selectionUpdate 事件里持续捕获选区，按钮点击时读捕获值。
-const annotError = signal("");
+// 选区捕获（点按钮时编辑器已失焦）
 const lastSelection = signal<{ from: number; to: number } | null>(null);
 editor.on("selectionUpdate", (raw: any) => {
-  // 事件载荷形状可能与 dispatchTransaction 不同——原样记录，防御性解析
-  debugInfo.set(`sel事件 raw=${JSON.stringify(raw).slice(0, 90)}`);
   const sel = raw?.selection ?? raw;
   if (sel && typeof sel.anchor === "number" && typeof sel.head === "number") {
     lastSelection.set({ from: Math.min(sel.anchor, sel.head), to: Math.max(sel.anchor, sel.head) });
   }
 });
-editor.on("transaction", (raw: any) => {
-  const tr = raw?.transaction ?? raw;
-  const steps = Array.isArray(tr?.steps) ? tr.steps : [];
-  const desc = steps.map((s: any) => `${s.stepType}:${s.from}-${s.to}`).join(",");
-  debugInfo.set(`事务 [${desc}] raw=${JSON.stringify(raw).slice(0, 90)}`);
-});
-function addComment() {
-  try {
-    const sel = lastSelection() ?? (editor.state as any).selection;
-    const from = sel?.from ?? sel?.anchor ?? 0;
-    const to = sel?.to ?? sel?.head ?? from;
-    if (to <= from) {
-      annotError.set("请先选中文字");
-      debugInfo.set("批注：无选区");
-      return;
-    }
-    editor.dispatch({
-      steps: [
-        {
-          stepType: "addMark",
-          from,
-          to,
-          mark: { type: "comment", attrs: { id: `c${Date.now()}`, author: "我" } },
-        },
-      ],
-    });
-    annotError.set("");
-    debugInfo.set(`批注：${from}-${to} ✓`);
-  } catch (e: any) {
-    annotError.set(String(e).slice(0, 140));
-    debugInfo.set("批注：错 " + String(e).slice(0, 60));
-  }
+
+// 气泡菜单：内联格式化 + 批注
+const bubbleMenuOpen = signal(false);
+const inSelection = () => {
+  revision();
+  const sel = lastSelection();
+  return sel !== null && sel.to > sel.from;
+};
+
+// 打开批注线程（点 gutter 或高亮）
+function openThread(id: string) {
+  activeAnnotationId.set(id);
+  sheet.set("thread");
+}
+
+// 批注按钮（气泡菜单 + 工具条共用）
+function handleAddComment() {
+  const sel = lastSelection();
+  if (!sel || sel.to <= sel.from) return;
+  addCommentToSelection(editor, sel.from, sel.to, "我");
   sheet.set("annotations");
 }
 
-// 修订：接受 = 去掉 deleted mark（内容留下）；还原 = 把原文插回
-function acceptRevision() {
-  const revs = getRevisions();
-  const last = revs[revs.length - 1];
-  if (!last) return;
-  editor.dispatch({
-    steps: [{ stepType: "removeMark", from: last.from, to: last.from + last.text.length, mark: { type: "deleted" } }],
-  });
-}
-function revertRevision() {
-  const revs = getRevisions();
-  const last = revs[revs.length - 1];
-  if (!last) return;
-  editor.insertContent(last.text);
-}
+// 活跃批注重高亮（setDecorations）
+const decorations = computed(() => {
+  const active = activeAnnotation();
+  if (!active) return [];
+  return [{ from: active.from, to: active.to, kind: "inline" as const, attrs: { class: "ring-2 ring-amber-500 rounded" } }];
+});
+// 用 effect 把 decorations 推到编辑器
+import { effect } from "nsh";
+effect(() => {
+  revision();
+  const d = decorations();
+  editor.setDecorations("active-comment", d);
+});
+
+// 侧边 gutter：计算每个有批注的段落的 nodeRect → 渲染标记
+const gutterAnnotations = computed(() => {
+  const anns = annotations();
+  const result: { id: string; x: number; y: number; count: number; unresolved: number }[] = [];
+  const seen = new Set<string>();
+  for (const a of anns) {
+    const blockStart = a.from;
+    const rect = editor.nodeRect(blockStart) as any;
+    if (!rect) continue;
+    const key = `${rect.x}-${rect.y}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const blockAnns = anns.filter(
+      (b) => (editor.nodeRect(b.from) as any)?.y === rect.y,
+    );
+    result.push({
+      id: blockAnns[0]?.id ?? a.id,
+      x: rect.x - 20,
+      y: rect.y + 4,
+      count: blockAnns.length,
+      unresolved: blockAnns.filter((b) => !b.resolved).length,
+    });
+  }
+  return result;
+});
 
 function App() {
   return (
@@ -109,38 +134,71 @@ function App() {
         {/* 顶栏 */}
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
           <Text style={{ fontSize: 17, fontWeight: "700", flex: 1 }}>
-            Redline · 未解决批注 {unresolvedCount()}
-          </Text>
-          {annotError() !== "" && (
-            <Text style={{ color: "#d1242f", fontSize: 12 }}>{annotError()}</Text>
-          )}
-          {/* 临时调试行 */}
-          <Text style={{ color: "#8b949e", fontSize: 11 }}>{debugInfo()}</Text>
-          <Button accessibilityLabel="btn-annot" onPress={addComment}>批注</Button>
-          <Button accessibilityLabel="btn-rev" onPress={() => sheet.set("revisions")}><Text>{`修订 ${getRevisions().length}`}</Text></Button>
-          <Button accessibilityLabel="btn-ver" onPress={() => { snapshot(); sheet.set("versions"); }}><Text>{`版本 ${versions().length}`}</Text></Button>
-          <Button accessibilityLabel="btn-export" onPress={() => sheet.set("export")}>导出 MD</Button>
+          Redline · 未解决批注 {unresolvedCount()}
+        </Text>
         </View>
 
-        {/* 编辑器 */}
-        <RichEditor
-          editor={editor}
-          class="flex-1 rounded-lg border border-neutral-200 px-4 py-3"
-          classes={{
-            marks: {
-              comment: "bg-amber-200",
-              deleted: "text-gray-400 line-through",
-            },
-          }}
-          styles={{ content: { color: "#1c1c1e" }, root: { backgroundColor: "#ffffff" } }}
-          autoCorrect
-          autoCapitalize="sentences"
-          inputAccessoryViewID="editor-bar"
-        />
+        {/* 编辑器 + 气泡菜单 + 侧边 gutter */}
+        <View style={{ flex: 1, flexDirection: "row" }}>
+          {/* 侧边 gutter */}
+          <View style={{ width: 20, position: "relative" }}>
+            {gutterAnnotations().map((g) => (
+              <View
+                onPress={() => openThread(g.id)}
+                style={{
+                  position: "absolute",
+                  left: 0,
+                  top: g.y,
+                  width: 16,
+                  height: 16,
+                  borderRadius: 8,
+                  backgroundColor: g.unresolved > 0 ? "#f59e0b" : "#d1d5db",
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <Text style={{ fontSize: 9, color: "#fff", fontWeight: "700" }}>
+                  {g.unresolved > 0 ? g.unresolved : ""}
+                </Text>
+              </View>
+            ))}
+          </View>
 
-        {/* iOS 键盘上方工具条（批注/加粗/斜体/标题/列表/表格） */}
+          {/* 编辑器 */}
+          <RichEditor
+            editor={editor}
+            class="flex-1 rounded-lg border border-neutral-200 px-4 py-3"
+            classes={{
+              marks: {
+                comment: "bg-amber-100 border-l-2 border-l-amber-400",
+                deleted: "text-gray-400 line-through",
+              },
+            }}
+            styles={{ content: { color: "#1c1c1e" }, root: { backgroundColor: "#ffffff" } }}
+            autoCorrect
+            autoCapitalize="sentences"
+            inputAccessoryViewID="editor-bar"
+            bubbleMenu={
+              inSelection() ? (
+                <View style={{ flexDirection: "row", gap: 4, backgroundColor: "#1c1c1e", borderRadius: 8, padding: 4 }}>
+                  <Button onPress={() => editor.run(command("toggleBold"))}>
+                    <Text style={{ color: "#fff", fontSize: 14, fontWeight: "700" }}>B</Text>
+                  </Button>
+                  <Button onPress={() => editor.run(command("toggleItalic"))}>
+                    <Text style={{ color: "#fff", fontSize: 14, fontStyle: "italic" }}>I</Text>
+                  </Button>
+                  <Button onPress={handleAddComment}>
+                    <Text style={{ color: "#fff", fontSize: 14 }}>批注</Text>
+                  </Button>
+                </View>
+              ) : undefined
+            }
+          />
+        </View>
+
+        {/* iOS 键盘上方工具条 */}
         <InputAccessoryView nativeID="editor-bar" style={{ backgroundColor: "#f6f8fa", flexDirection: "row", gap: 6, padding: 6 }}>
-          <Button onPress={addComment}><Text style={{ fontSize: 14 }}>批注</Text></Button>
+          <Button onPress={handleAddComment}><Text style={{ fontSize: 14 }}>批注</Text></Button>
           <Button onPress={() => editor.run(command("toggleBold"))}><Text style={{ fontSize: 14, fontWeight: "700" }}>B</Text></Button>
           <Button onPress={() => editor.run(command("toggleItalic"))}><Text style={{ fontSize: 14, fontStyle: "italic" }}>I</Text></Button>
           <Button onPress={() => editor.run(command("toggleHeading", { level: 2 }))}><Text style={{ fontSize: 14 }}>H2</Text></Button>
@@ -149,19 +207,45 @@ function App() {
         </InputAccessoryView>
       </View>
 
-      {/* 批注面板 */}
+      {/* 批注线程面板（点高亮/gutter 打开） */}
+      <Sheet open={sheet() === "thread"} onOpenChange={(e) => { if (!e.open) { sheet.set(""); activeAnnotationId.set(null); } }}>
+        {(() => {
+          const a = activeAnnotation();
+          if (!a) return <View style={{ padding: 16 }}><Text>无活跃批注</Text></View>;
+          return (
+            <View style={{ flex: 1, flexDirection: "column", padding: 16, gap: 10 }}>
+              <Text style={{ fontSize: 16, fontWeight: "700" }}>批注线程</Text>
+              <View style={{ backgroundColor: "#fef3c7", borderRadius: 8, padding: 10, borderLeftWidth: 3, borderLeftColor: "#f59e0b" }}>
+                <Text style={{ fontSize: 13, color: "#92400e" }}>「{a.text.slice(0, 60)}{a.text.length > 60 ? "…" : ""}」</Text>
+                <Text style={{ fontSize: 11, color: "#a16207", marginTop: 4 }}>— {a.author}{a.resolved ? " · 已解决" : ""}</Text>
+              </View>
+              <View style={{ flexDirection: "row", gap: 8 }}>
+                <Button onPress={() => setAnnotationResolved(editor, a.from, a.to, !a.resolved)}>
+                  {a.resolved ? "重开" : "解决"}
+                </Button>
+                <Button onPress={() => { removeAnnotation(editor, a.from, a.to); sheet.set(""); activeAnnotationId.set(null); }}>
+                  删除批注
+                </Button>
+              </View>
+            </View>
+          );
+        })()}
+      </Sheet>
+
+      {/* 批注列表面板 */}
       <Sheet open={sheet() === "annotations"} onOpenChange={(e) => { if (!e.open) sheet.set(""); }}>
         <View style={{ flex: 1, flexDirection: "column", padding: 16, gap: 8 }}>
           <Text style={{ fontSize: 16, fontWeight: "700" }}>批注（{annotations().length}）</Text>
-          {annotations().length === 0 && <Text style={{ color: "#8b949e" }}>还没有批注。选中文字 → 批注。</Text>}
+          {annotations().length === 0 && <Text style={{ color: "#8b949e" }}>还没有批注。选中文字 → 气泡菜单「批注」。</Text>}
           {annotations().map((a) => (
-            <View style={{ borderWidth: 1, borderColor: "#d0d7de", borderRadius: 8, padding: 10, gap: 4 }}>
+            <View
+              onPress={() => openThread(a.id)}
+              style={{ borderWidth: 1, borderColor: a.resolved ? "#d1d5db" : "#f59e0b", borderRadius: 8, padding: 10, gap: 4 }}
+            >
               <Text style={{ fontSize: 13 }}>「{a.text.slice(0, 40)}{a.text.length > 40 ? "…" : ""}」— {a.author}</Text>
-              <Button
-                onPress={() => setAnnotationResolved(editor, a.from, a.to, !a.resolved)}
-              >
-                {a.resolved ? "重开" : "解决"}
-              </Button>
+              <Text style={{ fontSize: 11, color: a.resolved ? "#6b7280" : "#92400e" }}>
+                {a.resolved ? "✓ 已解决" : "● 待处理"}
+              </Text>
             </View>
           ))}
         </View>
@@ -176,8 +260,10 @@ function App() {
             <View style={{ borderWidth: 1, borderColor: "#d0d7de", borderRadius: 8, padding: 10, gap: 4 }}>
               <Text style={{ fontSize: 13, textDecorationLine: "line-through", color: "#8b949e" }}>删除：「{r.text.slice(0, 40)}{r.text.length > 40 ? "…" : ""}」</Text>
               <View style={{ flexDirection: "row", gap: 8 }}>
-                <Button onPress={acceptRevision}>接受</Button>
-                <Button onPress={revertRevision}>还原</Button>
+                <Button onPress={() => {
+                  editor.dispatch({ steps: [{ stepType: "removeMark", from: r.from, to: r.from + r.text.length, mark: { type: "deleted" } }] });
+                }}>接受</Button>
+                <Button onPress={() => editor.insertContent(r.text)}>还原</Button>
               </View>
             </View>
           ))}
@@ -197,7 +283,7 @@ function App() {
         </View>
       </Sheet>
 
-      {/* Markdown 导出预览 */}
+      {/* Markdown 导出 */}
       <Sheet open={sheet() === "export"} onOpenChange={(e) => { if (!e.open) sheet.set(""); }}>
         <View style={{ flex: 1, flexDirection: "column", padding: 16, gap: 8 }}>
           <Text style={{ fontSize: 16, fontWeight: "700" }}>Markdown 导出</Text>
