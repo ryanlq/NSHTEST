@@ -1,0 +1,63 @@
+name: iOS build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest # iOS packaging needs macOS + Xcode
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install nsh (pinned v0.9.0)
+        run: curl -fsSL https://nsh.dev/install.sh | sh
+        env:
+          NSH_VERSION: v0.9.0
+
+      - name: Type check + headless tests
+        run: |
+          export PATH="$HOME/.nsh/bin:$PATH"
+          nsh check .
+          nsh test .
+
+      - name: Detect signing secrets
+        id: secrets
+        env:
+          IOS_SIGN_IDENTITY: ${{ secrets.IOS_SIGN_IDENTITY }}
+          IOS_PROVISIONING_PROFILE: ${{ secrets.IOS_PROVISIONING_PROFILE }}
+        run: |
+          if [ -n "$IOS_SIGN_IDENTITY" ] && [ -n "$IOS_PROVISIONING_PROFILE" ]; then
+            echo "has=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Package iOS (unsigned .app without secrets)
+        if: steps.secrets.outputs.has == 'false'
+        run: |
+          export PATH="$HOME/.nsh/bin:$PATH"
+          nsh package --target ios --build ${{ github.run_number }}
+
+      - name: Package iOS (signed .ipa with secrets)
+        if: steps.secrets.outputs.has == 'true'
+        run: |
+          export PATH="$HOME/.nsh/bin:$PATH"
+          printf '%s' "${{ secrets.IOS_PROVISIONING_PROFILE }}" > build.mobileprovision
+          printf '%s' "${{ secrets.IOS_SIGNING_CERT_P12 }}" | base64 -d > cert.p12
+          security create-keychain -p build build.keychain
+          security import cert.p12 -k build.keychain -P "${{ secrets.IOS_CERT_PASSWORD }}" -T /usr/bin/codesign
+          security set-keychain-settings -t 3600 -u build.keychain
+          nsh package --target ios \
+            --sign "${{ secrets.IOS_SIGN_IDENTITY }}" \
+            --profile build.mobileprovision \
+            --build ${{ github.run_number }}
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: redline-ios-${{ github.run_number }}
+          path: .nsh/out/**
+          if-no-files-found: warn
