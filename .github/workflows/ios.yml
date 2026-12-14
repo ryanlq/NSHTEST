@@ -40,6 +40,13 @@ jobs:
         run: |
           export PATH="$HOME/.nsh/bin:$PATH"
           nsh package --target ios --build ${{ github.run_number }}
+          # NSH 出 unsigned .app；打成标准 Payload 结构 zip 即 unsigned .ipa
+          # （供 AltStore/Sideloadly 等侧载工具重签名安装，真机开发测试够用）
+          cd .nsh/out
+          mkdir -p Payload
+          mv *.app Payload/
+          zip -q -r -X ../Redline.ipa Payload
+          echo "::notice::unsigned .ipa: .nsh/out/Redline.ipa"
 
       - name: Package iOS (signed .ipa with secrets)
         if: steps.secrets.outputs.has == 'true'
@@ -55,7 +62,7 @@ jobs:
             --profile build.mobileprovision \
             --build ${{ github.run_number }}
 
-      - name: Upload artifact
+      - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: redline-ios-${{ github.run_number }}
