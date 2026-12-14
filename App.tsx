@@ -138,63 +138,21 @@ function App() {
         </Text>
         </View>
 
-        {/* 编辑器 + 气泡菜单 + 侧边 gutter */}
-        <View style={{ flex: 1, flexDirection: "row" }}>
-          {/* 侧边 gutter */}
-          <View style={{ width: 20, position: "relative" }}>
-            {gutterAnnotations().map((g) => (
-              <View
-                onPress={() => openThread(g.id)}
-                style={{
-                  position: "absolute",
-                  left: 0,
-                  top: g.y,
-                  width: 16,
-                  height: 16,
-                  borderRadius: 8,
-                  backgroundColor: g.unresolved > 0 ? "#f59e0b" : "#d1d5db",
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <Text style={{ fontSize: 9, color: "#fff", fontWeight: "700" }}>
-                  {g.unresolved > 0 ? g.unresolved : ""}
-                </Text>
-              </View>
-            ))}
-          </View>
-
-          {/* 编辑器 */}
-          <RichEditor
-            editor={editor}
-            class="flex-1 rounded-lg border border-neutral-200 px-4 py-3"
-            classes={{
-              marks: {
-                comment: "bg-amber-100 border-l-2 border-l-amber-400",
-                deleted: "text-gray-400 line-through",
-              },
-            }}
-            styles={{ content: { color: "#1c1c1e" }, root: { backgroundColor: "#ffffff" } }}
-            autoCorrect
-            autoCapitalize="sentences"
-            inputAccessoryViewID="editor-bar"
-            bubbleMenu={
-              inSelection() ? (
-                <View style={{ flexDirection: "row", gap: 4, backgroundColor: "#1c1c1e", borderRadius: 8, padding: 4 }}>
-                  <Button onPress={() => editor.run(command("toggleBold"))}>
-                    <Text style={{ color: "#fff", fontSize: 14, fontWeight: "700" }}>B</Text>
-                  </Button>
-                  <Button onPress={() => editor.run(command("toggleItalic"))}>
-                    <Text style={{ color: "#fff", fontSize: 14, fontStyle: "italic" }}>I</Text>
-                  </Button>
-                  <Button onPress={handleAddComment}>
-                    <Text style={{ color: "#fff", fontSize: 14 }}>批注</Text>
-                  </Button>
-                </View>
-              ) : undefined
-            }
-          />
-        </View>
+        {/* 编辑器（先恢复基本选择，gutter/bubbleMenu 后续加回） */}
+        <RichEditor
+          editor={editor}
+          class="flex-1 rounded-lg border border-neutral-200 px-4 py-3"
+          classes={{
+            marks: {
+              comment: "bg-amber-100 border-l-2 border-l-amber-400",
+              deleted: "text-gray-400 line-through",
+            },
+          }}
+          styles={{ content: { color: "#1c1c1e" }, root: { backgroundColor: "#ffffff" } }}
+          autoCorrect
+          autoCapitalize="sentences"
+          inputAccessoryViewID="editor-bar"
+        />
 
         {/* iOS 键盘上方工具条 */}
         <InputAccessoryView nativeID="editor-bar" style={{ backgroundColor: "#f6f8fa", flexDirection: "row", gap: 6, padding: 6 }}>
