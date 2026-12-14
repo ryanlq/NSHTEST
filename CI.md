@@ -6,7 +6,7 @@ GitHub Actions workflow：`.github/workflows/ios.yml`（run #49213895433 验证�
 
 push 到 main / tag `v*` 触发 → macOS runner（Xcode）→ 安装 nsh v0.9.0（pinned）→
 `nsh check` + `nsh test`（7/7 通过）→ `nsh package --target ios` →
-**产物 `.nsh/out/Redline.app`**（unsigned）→ artifact 上传。
+**产物 `.nsh/out/Redline.app`（unsigned）+ `Redline.ipa`（unsigned，Payload zip，供侧载工具重签）** → artifact 上传。
 
 ## 出可安装的 .ipa（真机/TestFlight）
 
